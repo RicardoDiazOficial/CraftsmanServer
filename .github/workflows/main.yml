@@ -1,0 +1,106 @@
+name: VPS ETERNA - CONTROL TOTAL
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  vps-session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: "1. Preparar Entorno"
+        uses: actions/checkout@v4
+
+      - name: "2. Recuperar Carpeta SRV (Caché)"
+        id: cache-srv
+        uses: actions/cache/restore@v4
+        with:
+          path: SRV
+          key: srv-storage-${{ github.run_id }}
+          restore-keys: |
+            srv-storage-
+
+      - name: "3. Instalación Inicial (Repo -> Unzip -> Limpieza)"
+        run: |
+          if [ ! -d "SRV/server" ]; then
+            echo "🆕 Caché vacío. Iniciando clonación desde GitHub..."
+            mkdir -p SRV
+            cd SRV
+            git clone https://github.com/feloxgarcia0-stack/server.git
+            cd server
+            unzip 0.15.10.zip
+            rm 0.15.10.zip
+            echo "✅ Instalación inicial completada."
+          else
+            echo "♻️ Datos encontrados. Cargando servidor existente."
+          fi
+
+      - name: "4. Instalar SSH (Tailscale) y Panel Web"
+        run: |
+          # 1. Configurar usuario y contraseña para SSH
+          echo "runner:runnerpass" | sudo chpasswd
+          
+          # 2. Instalar Tailscale
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo tailscale up --authkey=tskey-auth-kCxCNvJST811CNTRL-XTonMx8eTw3YNvyQgS7Vw3vJvFpcVmSG --hostname=github-vps --ssh
+          
+          # 3. Instalar Panel Web (FileBrowser)
+          curl -fsSL https://raw.githubusercontent.com/filebrowser/get/master/get.sh | bash
+          # Inicia el panel apuntando a tu carpeta SRV, en el puerto 50, sin login
+          filebrowser -r ./SRV -p 50 -a 0.0.0.0 --noauth &
+
+      - name: "5. Configurar Permisos y Arrancar PocketMine"
+        run: |
+          cd SRV/server
+          echo "🔧 Dando permisos al servidor..."
+          chmod +x bin/php7/bin/php || true
+          chmod +x start.sh || true
+          
+          echo "🚀 Arrancando PocketMine-MP en segundo plano..."
+          ./start.sh &
+          sleep 5
+
+      - name: "6. Iniciar Túnel Playit (Red Externa)"
+        run: |
+          docker run -d \
+            --name=playit \
+            --net=host \
+            -e SECRET_KEY=6d0615844adfcc7f2bd89a75d44504c48aaab7c23c0ca4aa1ead3e3ac665a8b7 \
+            ghcr.io/playit-cloud/playit-agent:0.17
+
+      - name: "7. Mostrar Datos de Conexión y Esperar"
+        run: |
+          echo "--------------------------------------------------------------------"
+          echo "✅ CONEXIÓN SSH (Consola):"
+          echo "Comando: ssh runner@$(tailscale ip -4)"
+          echo "Contraseña: runnerpass"
+          echo ""
+          echo "✅ PANEL WEB (Archivos):"
+          echo "Abre un túnel TCP en Playit para el puerto 50 y entra a la IP que te dé."
+          echo ""
+          echo "✅ SERVIDOR DE JUEGO:"
+          echo "La IP y puerto de tu túnel UDP de Playit."
+          echo "--------------------------------------------------------------------"
+          echo "La VPS estará activa por 5 horas y 45 minutos. Se guardará sola."
+          sleep 20700 
+
+      - name: "8. Guardar Datos en Caché"
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: SRV
+          key: srv-storage-${{ github.run_id }}
+
+      - name: "9. Relevo Automático"
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "⏰ Tiempo de relevo. Lanzando nueva máquina..."
+          gh workflow run "main.yml" --ref main # Cambia 'main.yml' por el nombre de tu archivo
+          sleep 600
